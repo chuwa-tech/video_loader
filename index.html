@@ -79,6 +79,12 @@ input[type=text],input[type=password]{width:100%;margin:6px 0;background:#0c0e12
   <small>Solo se usa al pulsar ⬇ para descargar el vídeo que se está viendo; la reproducción no pasa por tu servidor. La página y el servidor deben usar ambos https (o ambos http).</small>
 </details>
 
+<details id="dmCfg">
+  <summary>Dailymotion (ID de reproductor)</summary>
+  <input type="text" id="dmPid" placeholder="ID de reproductor, p. ej. xc394 (opcional)" autocomplete="off" autocapitalize="off">
+  <small>Si Dailymotion responde «Forbidden» con el reproductor genérico, crea uno gratis en Dailymotion Studio (cuenta de Dailymotion &gt; Ajustes &gt; Reproductores) y pega aquí su ID. Se guarda en este navegador.</small>
+</details>
+
 <details id="logBox">
   <summary>Registro (para diagnosticar errores)</summary>
   <textarea id="log" readonly spellcheck="false" style="min-height:140px"></textarea>
@@ -318,10 +324,15 @@ const stage=$('#stage'),fmtSel=$('#fmt'),dmBox=$('#dm');
 function layout(vert){stage.classList.toggle('vert',fmtSel.value==='v'||(fmtSel.value==='auto'&&!!vert))}
 
 /* ---------- Dailymotion ---------- */
-let dmLib=null,dmPlayer=null;
+let dmLib=null,dmLibPid=null,dmPlayer=null;
+const dmPid=()=>($('#dmPid').value||'').trim().replace(/[^\w-]/g,'');
 function dmAPI(){
-  if(dmLib)return dmLib;
-  dmLib=loadScript('https://geo.dailymotion.com/libs/player.js')
+  const pid=dmPid();
+  if(dmLib&&dmLibPid===pid)return dmLib;
+  dmLibPid=pid;
+  const src=pid?'https://geo.dailymotion.com/libs/player/'+pid+'.js':'https://geo.dailymotion.com/libs/player.js';
+  log('  Cargando SDK: '+src);
+  dmLib=loadScript(src)
     .then(()=>{if(!window.dailymotion||!dailymotion.createPlayer)throw new Error('SDK no disponible');return dailymotion})
     .catch(e=>{dmLib=null;throw e});
   return dmLib;
@@ -376,7 +387,9 @@ async function playDM(item){
     log('SDK de Dailymotion: '+niceErr(e)+' → reproductor incrustado');
     dmBox.innerHTML='';dmBox.hidden=true;
     const emb=$('#emb');emb.hidden=false;
-    emb.src='https://geo.dailymotion.com/player.html?video='+encodeURIComponent(item.id)+'&autoplay=1';
+    const pid=dmPid();
+    emb.src='https://geo.dailymotion.com/player'+(pid?'/'+pid:'')+'.html?video='+encodeURIComponent(item.id)+'&autoplay=1';
+    log('  Incrustado: '+emb.src);
     say('Dailymotion incrustado: no avisa al terminar, usa «Aleatorio» para cambiar.');
   }
 }
@@ -517,6 +530,8 @@ $('#files').addEventListener('change',e=>{
 auto.addEventListener('change',()=>store('va_auto',auto.checked?'1':'0'));
 rnd.addEventListener('change',()=>store('va_rnd',rnd.checked?'1':'0'));
 fmtSel.addEventListener('change',()=>{store('va_fmt',fmtSel.value);layout(cur&&cur.vertical)});
+$('#dmPid').addEventListener('change',()=>store('va_dmpid',$('#dmPid').value.trim()));
+if(recall('va_dmpid'))$('#dmPid').value=recall('va_dmpid');
 document.addEventListener('keydown',e=>{
   if(/^(TEXTAREA|INPUT)$/.test(e.target.tagName))return;
   if(e.key==='ArrowRight'){errs=0;pool.length?next():start()}
