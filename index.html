@@ -14,6 +14,11 @@ main{max-width:860px;margin:0 auto;padding:14px}
 h1{font-size:1.25rem;margin:4px 0 12px}
 #stage{position:relative;aspect-ratio:16/9;background:#000;border-radius:12px;overflow:hidden}
 #stage video,#yt,#yt iframe,#emb{position:absolute;inset:0;width:100%;height:100%;border:0;background:#000}
+/* Formato vertical (reels): el escenario pasa a 9:16 sin salirse de la pantalla */
+#stage.vert{aspect-ratio:9/16;width:min(100%,calc(78vh*9/16));margin:0 auto}
+#dm{position:absolute;inset:0;background:#000}
+#dm>div,#dm iframe{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;border:0}
+select{font:inherit;background:var(--card);color:var(--txt);border:1px solid var(--line);border-radius:10px;padding:8px 10px;min-height:44px}
 #idle{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:10px;text-align:center;padding:16px}
 #title{margin:10px 2px 0;font-weight:600;word-break:break-word;min-height:1.4em}
 #status{margin:2px 2px 0;color:var(--mut);font-size:.9rem;min-height:1.3em}
@@ -40,6 +45,7 @@ input[type=text],input[type=password]{width:100%;margin:6px 0;background:#0c0e12
 <div id="stage">
   <video id="v" controls playsinline hidden></video>
   <div id="yt" hidden><div id="ytp"></div></div>
+  <div id="dm" hidden></div>
   <iframe id="emb" hidden allow="autoplay; fullscreen" allowfullscreen></iframe>
   <div id="idle">
     <button class="main" id="startBtn" style="flex:none">▶ Reproducir uno al azar</button>
@@ -57,6 +63,13 @@ input[type=text],input[type=password]{width:100%;margin:6px 0;background:#0c0e12
 </div>
 <label class="opt"><input type="checkbox" id="auto" checked> Pasar al siguiente al terminar</label>
 <label class="opt"><input type="checkbox" id="rnd"> Empezar en un punto aleatorio del vídeo</label>
+<label class="opt">Formato del reproductor
+  <select id="fmt">
+    <option value="auto">Automático (según el vídeo)</option>
+    <option value="h">Siempre horizontal</option>
+    <option value="v">Siempre vertical (reels)</option>
+  </select>
+</label>
 
 <details id="dlBox">
   <summary>Descargas (tu servidor yt-dlp)</summary>
@@ -80,7 +93,7 @@ input[type=text],input[type=password]{width:100%;margin:6px 0;background:#0c0e12
     <label class="btn" for="files">📁 Añadir archivos locales</label>
     <input type="file" id="files" accept="video/*" multiple>
   </div>
-  <small>Admitido: enlaces directos (.mp4, .webm, .m3u8…), vídeos y listas de YouTube, directos, vídeos y clips de Twitch (la página debe estar alojada en un sitio web), enlaces de Doodstream (se abren en su reproductor incrustado, sin paso automático), vídeos o canales enteros de Odysee (pega el enlace del canal, p. ej. odysee.com/@Canal:b, para mezclar todos sus vídeos), y enlaces a un .txt/.json con una lista de URLs (el servidor debe permitir CORS). Las líneas que empiezan por # se ignoran. Las fuentes se guardan en este navegador.</small>
+  <small>Admitido: enlaces directos (.mp4, .webm, .m3u8…), vídeos y listas de YouTube (los Shorts se ven en vertical), vídeos y reels de Dailymotion (con paso automático y formato vertical), directos, vídeos y clips de Twitch (la página debe estar alojada en un sitio web), enlaces de Doodstream (se abren en su reproductor incrustado, sin paso automático), vídeos o canales enteros de Odysee (pega el enlace del canal, p. ej. odysee.com/@Canal:b, para mezclar todos sus vídeos), y enlaces a un .txt/.json con una lista de URLs (el servidor debe permitir CORS). Las líneas que empiezan por # se ignoran. Las fuentes se guardan en este navegador.</small>
 </details>
 </main>
 
@@ -109,10 +122,19 @@ function classify(line){
   if(h==='youtube.com'||h==='youtu.be'){
     const list=u.searchParams.get('list');
     if(list)return{type:'ytlist',list,title:'Lista de YouTube'};
-    let id=u.searchParams.get('v');
-    if(!id){const m=u.pathname.match(/^\/(?:shorts|embed|live)\/([\w-]{11})/);if(m)id=m[1]}
+    let id=u.searchParams.get('v'),isShort=false;
+    if(!id){const m=u.pathname.match(/^\/(shorts|embed|live)\/([\w-]{11})/);if(m){id=m[2];isShort=m[1]==='shorts'}}
     if(!id&&h==='youtu.be')id=u.pathname.slice(1,12);
-    return id?{type:'yt',id,title:'YouTube'}:null;
+    return id?{type:'yt',id,title:isShort?'YouTube Short':'YouTube',vertical:isShort}:null;
+  }
+  if(h==='dailymotion.com'||h==='dai.ly'||h==='geo.dailymotion.com'){
+    let id=null;
+    if(h==='dai.ly')id=u.pathname.slice(1).split('/')[0];
+    else{
+      id=u.searchParams.get('video');
+      if(!id){const m=u.pathname.match(/^\/(?:embed\/)?video\/([a-z0-9]+)/i);if(m)id=m[1]}
+    }
+    return id&&/^[a-z0-9]+$/i.test(id)?{type:'dm',id,page:'https://www.dailymotion.com/video/'+id,title:'Dailymotion '+id}:null;
   }
   if(/^(dood\w*|d0o0d|d000d|ds2play|doods)\./.test(h)){
     const m=u.pathname.match(/^\/[de]\/([\w-]+)/);
@@ -288,9 +310,80 @@ function embedSrc(item){
   const q=item.twitch+'&parent='+encodeURIComponent(host)+'&autoplay=true';
   return item.twitch.indexOf('clip=')===0?'https://clips.twitch.tv/embed?'+q:'https://player.twitch.tv/?'+q;
 }
+/* ---------- Formato vertical (reels) ---------- */
+const stage=$('#stage'),fmtSel=$('#fmt'),dmBox=$('#dm');
+function layout(vert){stage.classList.toggle('vert',fmtSel.value==='v'||(fmtSel.value==='auto'&&!!vert))}
+
+/* ---------- Dailymotion ---------- */
+let dmLib=null,dmPlayer=null;
+function dmAPI(){
+  if(dmLib)return dmLib;
+  dmLib=loadScript('https://geo.dailymotion.com/libs/player.js')
+    .then(()=>{if(!window.dailymotion||!dailymotion.createPlayer)throw new Error('SDK no disponible');return dailymotion})
+    .catch(e=>{dmLib=null;throw e});
+  return dmLib;
+}
+async function dmInfo(id){
+  const ctl=new AbortController(),t=setTimeout(()=>ctl.abort(),5000);
+  try{
+    const r=await fetch('https://api.dailymotion.com/video/'+encodeURIComponent(id)+'?fields=title,aspect_ratio,duration',{signal:ctl.signal});
+    if(!r.ok)throw new Error('HTTP '+r.status);
+    return await r.json();
+  }finally{clearTimeout(t)}
+}
+function stopDM(){
+  if(dmPlayer){try{dmPlayer.pause()}catch(e){}dmPlayer=null}
+  dmBox.innerHTML='';dmBox.hidden=true;
+}
+async function playDM(item){
+  say('Cargando Dailymotion…');
+  let info=null;
+  try{info=await dmInfo(item.id);log('  Dailymotion: ratio '+info.aspect_ratio+', duración '+info.duration+' s')}
+  catch(e){log('  API de Dailymotion: '+niceErr(e)+' (no se podrá detectar el formato ni empezar en punto aleatorio)')}
+  if(cur!==item)return;
+  if(info){
+    if(info.title){item.title=info.title;titleEl.textContent=info.title}
+    if(info.aspect_ratio){item.vertical=info.aspect_ratio<1;layout(item.vertical)}
+  }
+  const start=(rnd.checked&&info&&info.duration>30)?Math.floor(Math.random()*info.duration*.8):0;
+  dmBox.innerHTML='<div id="dmp"></div>';dmBox.hidden=false;
+  try{
+    const dm=await dmAPI();
+    if(cur!==item)return;
+    const opts={video:item.id,referrerPolicy:'strict-origin-when-cross-origin'};
+    if(start)opts.params={startTime:start};
+    const p=await dm.createPlayer('dmp',opts);
+    if(cur!==item){try{p.pause()}catch(e){}return}
+    dmPlayer=p;
+    const E=dm.events||{};
+    if(E.VIDEO_END)p.on(E.VIDEO_END,()=>{if(cur===item&&auto.checked)next()});
+    if(E.VIDEO_START)p.on(E.VIDEO_START,()=>{if(cur===item){errs=0;say('')}});
+    if(E.PLAYER_ERROR)p.on(E.PLAYER_ERROR,s=>{
+      if(cur!==item)return;
+      let d='';try{d=JSON.stringify(s&&(s.playerError||s)).slice(0,200)}catch(x){}
+      log('Error de Dailymotion '+d);
+      say('Este vídeo de Dailymotion no se puede reproducir aquí. Saltando…',true);
+      setTimeout(skipOnError,1500);
+    });
+    try{p.play()}catch(e){}
+    say('');
+  }catch(e){
+    if(cur!==item)return;
+    // Sin el SDK se usa el reproductor incrustado normal (sin paso automático)
+    log('SDK de Dailymotion: '+niceErr(e)+' → reproductor incrustado');
+    dmBox.innerHTML='';dmBox.hidden=true;
+    const emb=$('#emb');emb.hidden=false;
+    emb.src='https://geo.dailymotion.com/player.html?video='+encodeURIComponent(item.id)+'&autoplay=1';
+    say('Dailymotion incrustado: no avisa al terminar, usa «Aleatorio» para cambiar.');
+  }
+}
+
 function play(item){
   cur=item;idle.hidden=true;titleEl.textContent=item.title||'';say('');
   const emb=$('#emb');
+  stopDM();
+  // En vídeos directos y Dailymotion el formato se conoce más tarde; mientras tanto se mantiene el actual
+  if(!((item.type==='video'||item.type==='dm')&&item.vertical===undefined))layout(!!item.vertical);
   log('Reproducir ['+item.type+'] '+(item.url||item.src||item.id||item.list||''));
   if(item.type==='embed')$('#logBox').open=true;
   if(item.type!=='embed'&&emb.getAttribute('src')){emb.removeAttribute('src')}
@@ -310,10 +403,12 @@ function play(item){
       }else if(item.twitch)say('Twitch incrustado: no avisa al terminar, usa «Aleatorio» para cambiar.');
       else if(item.why)say('Odysee no respondió ('+item.why+'). Si el vídeo no carga, ábrelo con el enlace de abajo.',true);
       else say('Reproductor incrustado: no avisa al terminar, usa «Aleatorio» para cambiar.');
-    }else{emb.hidden=true;ytBox.hidden=false;playYT(item)}
+    }else if(item.type==='dm'){stopYT();ytBox.hidden=true;emb.hidden=true;playDM(item)}
+    else{emb.hidden=true;ytBox.hidden=false;playYT(item)}
   }
   const lnk=$('#openLnk');
   if(item.type==='embed'){lnk.href=item.page||item.src.replace('/$/embed/','/');lnk.textContent=item.why?'Abrir en Odysee ↗':'Abrir en su web ↗';lnk.hidden=false}
+  else if(item.type==='dm'){lnk.href=item.page;lnk.textContent='Abrir en Dailymotion ↗';lnk.hidden=false}
   else lnk.hidden=true;
 }
 async function attach(url){
@@ -334,6 +429,7 @@ async function attach(url){
 v.addEventListener('ended',()=>{if(auto.checked)next()});
 v.addEventListener('playing',()=>{errs=0;say('')});
 v.addEventListener('loadedmetadata',()=>{
+  if(cur&&v.videoWidth&&v.videoHeight){cur.vertical=v.videoHeight>v.videoWidth;layout(cur.vertical)}
   if(rnd.checked&&isFinite(v.duration)&&v.duration>30)v.currentTime=Math.random()*v.duration*.8;
 });
 v.addEventListener('error',()=>{
@@ -417,6 +513,7 @@ $('#files').addEventListener('change',e=>{
 });
 auto.addEventListener('change',()=>store('va_auto',auto.checked?'1':'0'));
 rnd.addEventListener('change',()=>store('va_rnd',rnd.checked?'1':'0'));
+fmtSel.addEventListener('change',()=>{store('va_fmt',fmtSel.value);layout(cur&&cur.vertical)});
 document.addEventListener('keydown',e=>{
   if(/^(TEXTAREA|INPUT)$/.test(e.target.tagName))return;
   if(e.key==='ArrowRight'){errs=0;pool.length?next():start()}
@@ -463,6 +560,7 @@ const saved=recall('va_sources');
 if(saved){txt.value=saved;$('#idleHint').textContent='Fuentes guardadas cargadas'}
 if(recall('va_auto')==='0')auto.checked=false;
 if(recall('va_rnd')==='1')rnd.checked=true;
+{const f=recall('va_fmt');if(f==='auto'||f==='h'||f==='v')fmtSel.value=f}
 })();
 </script>
 </body>
