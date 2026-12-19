@@ -127,10 +127,13 @@ function classify(line){
     if(!id&&h==='youtu.be')id=u.pathname.slice(1,12);
     return id?{type:'yt',id,title:isShort?'YouTube Short':'YouTube',vertical:isShort}:null;
   }
-  if(h==='dailymotion.com'||h==='dai.ly'||h==='geo.dailymotion.com'){
+  if(h==='dailymotion.com'||h==='dai.ly'||h==='geo.dailymotion.com'||h==='cdndirector.dailymotion.com'){
     let id=null;
     if(h==='dai.ly')id=u.pathname.slice(1).split('/')[0];
-    else{
+    else if(h==='cdndirector.dailymotion.com'){
+      // Enlace directo firmado (caduca): se extrae el ID y se usa el reproductor de Dailymotion
+      const m=u.pathname.match(/\/video\/([a-z0-9]+)\.[a-z0-9]+$/i);if(m)id=m[1];
+    }else{
       id=u.searchParams.get('video');
       if(!id){const m=u.pathname.match(/^\/(?:embed\/)?video\/([a-z0-9]+)/i);if(m)id=m[1]}
     }
