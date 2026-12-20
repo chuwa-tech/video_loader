@@ -330,7 +330,8 @@ ffmpeg -hide_banner -loglevel error -nostdin
 Consecuencias del streaming fragmentado:
 - La respuesta **no tiene `Content-Length`** ni `Accept-Ranges`: el navegador no puede saltar con la barra y la duración puede mostrarse como desconocida.
 - `Cache-Control: no-store`.
-- Los errores de ffmpeg salen por **la consola del servidor** (stderr no se captura a propósito para facilitar la depuración).
+- **Diagnóstico de fallos**: el servidor espera al primer trozo de datos de ffmpeg. Si ffmpeg falla antes de emitir nada (403/404 del origen, playlist ilegible, filtro AAC…), responde `502 {"error": "ffmpeg falló: <últimas líneas>"}` y lo imprime en la consola con el prefijo `[ffmpeg]`. Si falla a mitad del vídeo, solo queda el rastro `[ffmpeg]` en la consola.
+- Se elimina la cabecera `Accept-Encoding` antes de pasársela a ffmpeg: ffmpeg no descomprime gzip y una respuesta comprimida del origen rompería la lectura de la playlist.
 - El generador lee con `proc.stdout.read1(65536)` (devuelve lo disponible sin esperar a llenar el búfer) y, en `finally`, hace `proc.kill()` + `proc.wait()`: si el navegador cierra la conexión, **ffmpeg se detiene** (sin procesos huérfanos).
 
 > Códecs: al no recodificar, el navegador debe soportar los códecs originales (H.264/AAC siempre; VP9/AV1/Opus según navegador; HEVC normalmente no). Ver [§7.4](#74-añadir-modo-con-recodificación-ffmpeg-libx264).
@@ -567,7 +568,8 @@ playViaServer(item, page, manual)
 5. Aplica título, `item.page`, y formato vertical si el servidor lo indica.
 6. Construye `url = base + d.stream + '&key=' + key`. En **modo `mux`**, con `rnd` marcado y duración > 30 s, añade `&t=<segundos>` (el servidor hace el salto, porque el flujo no admite `currentTime`).
 7. `item._alts = []; v.hidden = false; attach(url)`. A partir de aquí rigen los manejadores normales del `<video>`.
-8. Errores: si `manual` (botón 🛠) solo se muestra el mensaje y **no** se salta; si es automático, mensaje y `skipOnError()` tras 2 s.
+8. **Diagnóstico**: la URL del flujo se guarda en `item._srvUrl`. Si el `<video>` da error en el plan B, el manejador de `error` llama a `diagStream(url)`, que vuelve a pedir `/stream` y escribe en el Registro el estado HTTP y el motivo (`ffmpeg falló: …`), o bien indica que el servidor sí entrega vídeo y que el problema es probablemente un códec no soportado. Se hace una sola vez por reproducción (`item._diag`).
+9. Errores: si `manual` (botón 🛠) solo se muestra el mensaje y **no** se salta; si es automático, mensaje y `skipOnError()` tras 2 s.
 
 **Puntos de enganche automáticos** (casilla `viaSrv`):
 
@@ -805,7 +807,7 @@ pip install -U yt-dlp
 | `ERR_BLOCKED_BY_ADBLOCKER` en consola | Tu bloqueador de anuncios | Irrelevante para el reproductor (ver análisis previo); solo afecta a la web de origen. |
 | `Unsupported URL` | yt-dlp no soporta el sitio o hace falta actualizarlo | `pip install -U yt-dlp`; probar `yt-dlp -F URL`. |
 | `este vídeo necesita ffmpeg…` (501) | Sin ffmpeg en el `PATH` | Instalarlo y reiniciar el servidor. |
-| El vídeo del plan B se queda en negro/error 4 | Códec no soportado por el navegador | §7.4 (recodificar). |
+| El vídeo del plan B da `código 4` | (a) ffmpeg falló: el Registro mostrará `motivo: ffmpeg falló: …`; (b) el servidor sí entrega vídeo pero con un códec no soportado (HEVC…) | (a) leer el motivo y la consola del servidor (`[ffmpeg]`); (b) §7.4 (recodificar). |
 | HLS por plan B: se corta a los ~0,3 s | Falta `-bsf:a aac_adtstoasc` | Ya incluido; si modificas `stream_mux`, no lo quites en HLS. |
 | En modo `mux` la barra no salta | Es normal (MP4 fragmentado sin longitud) | Usar un formato directo (modo `proxy`) si existe. |
 | `404 enlace caducado` | Servidor reiniciado o pasaron >3 h | Volver a pulsar 🛠 / recargar el vídeo. |

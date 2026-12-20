@@ -21,6 +21,7 @@ Pruebas en el navegador:
     http://localhost:8787/resolve?url=https://ejemplo.com/video&key=mi-clave-secreta
     http://localhost:8787/download?url=https://ejemplo.com/video&key=mi-clave-secreta
 """
+import collections
 import glob
 import os
 import re
@@ -243,7 +244,8 @@ def stream_mux(entradas):
     for e in entradas:
         if inicio:
             cmd += ["-ss", str(inicio)]
-        cab = "".join(f"{k}: {v}\r\n" for k, v in e["headers"].items())
+        # ffmpeg no sabe descomprimir gzip: si se le pide, el servidor puede devolver una lista ilegible
+        cab = "".join(f"{k}: {v}\r\n" for k, v in e["headers"].items() if k.lower() != "accept-encoding")
         if cab:
             cmd += ["-headers", cab]
         cmd += ["-i", e["url"]]
@@ -253,10 +255,31 @@ def stream_mux(entradas):
         cmd += ["-bsf:a", "aac_adtstoasc"]  # el audio AAC de los .ts de HLS necesita esto para ir dentro de un MP4
     cmd += ["-c", "copy", "-movflags", "frag_keyframe+empty_moov+default_base_moof", "-f", "mp4", "pipe:1"]
 
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE)  # los errores de ffmpeg salen por la consola del servidor
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    ultimas = collections.deque(maxlen=12)  # últimas líneas de error de ffmpeg
+
+    def leer_errores():
+        for linea in proc.stderr:
+            texto = linea.decode("utf-8", "replace").rstrip()
+            if texto:
+                ultimas.append(texto)
+                print("[ffmpeg]", texto, flush=True)
+
+    hilo = threading.Thread(target=leer_errores, daemon=True)
+    hilo.start()
+
+    # Se espera al primer trozo: si ffmpeg falla antes de emitir nada, se devuelve el motivo (HTTP 502)
+    primero = proc.stdout.read1(64 * 1024)
+    if not primero:
+        proc.wait()
+        hilo.join(timeout=2)
+        motivo = " | ".join(ultimas)[-400:] or "ffmpeg no produjo datos"
+        print("[stream] ffmpeg falló:", motivo, flush=True)
+        return jsonify(error="ffmpeg falló: " + motivo), 502
 
     def trozos():
         try:
+            yield primero
             while True:
                 datos = proc.stdout.read1(64 * 1024)
                 if not datos:

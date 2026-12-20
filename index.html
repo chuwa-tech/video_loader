@@ -409,7 +409,7 @@ async function playDM(item){
 }
 
 function play(item){
-  cur=item;item.srvTried=false;idle.hidden=true;titleEl.textContent=item.title||'';say('');
+  cur=item;item.srvTried=false;item._srvUrl=null;item._diag=false;idle.hidden=true;titleEl.textContent=item.title||'';say('');
   const emb=$('#emb');
   stopDM();
   // En vídeos directos y Dailymotion el formato se conoce más tarde; mientras tanto se mantiene el actual
@@ -469,6 +469,17 @@ function tryServer(it){
   playViaServer(it,page);
   return true;
 }
+// Pregunta al servidor por qué falla el flujo (solo cuando el <video> da error en el plan B)
+async function diagStream(url){
+  const ctl=new AbortController();
+  try{
+    const r=await fetch(url,{signal:ctl.signal});
+    log('  diagnóstico del flujo: HTTP '+r.status+' '+(r.headers.get('content-type')||''));
+    if(r.ok)log('  el servidor SÍ entrega vídeo: el fallo suele ser un códec que el navegador no soporta (p. ej. HEVC/H.265)');
+    else{const d=await r.json().catch(()=>null);log('  motivo: '+((d&&d.error)||'(sin detalle)'))}
+  }catch(e){log('  diagnóstico: '+niceErr(e))}
+  finally{ctl.abort()}
+}
 async function playViaServer(item,page,manual){
   item.srvTried=true;
   const base=srvBase();
@@ -494,7 +505,7 @@ async function playViaServer(item,page,manual){
     let url=base+d.stream+'&key='+key;
     // En modo ffmpeg ("mux") el flujo no admite saltos: el punto aleatorio lo calcula el servidor (aproximado)
     if(d.mode==='mux'&&rnd.checked&&d.duration>30)url+='&t='+Math.floor(Math.random()*d.duration*.8);
-    item._alts=[];
+    item._alts=[];item._srvUrl=url;
     v.hidden=false;attach(url);
     say(d.mode==='mux'?'Reproduciendo con tu servidor (ffmpeg): sin barra de saltos.':'');
   }catch(e){
@@ -514,6 +525,7 @@ v.addEventListener('loadedmetadata',()=>{
 v.addEventListener('error',()=>{
   if(!v.getAttribute('src')&&!hls)return;
   log('Error del vídeo: código '+(v.error?v.error.code:'?')+' '+(v.error&&v.error.message||''));
+  if(cur&&cur._srvUrl&&!cur._diag){cur._diag=true;diagStream(cur._srvUrl)}
   if(cur&&cur._alts&&cur._alts.length){const u=cur._alts.shift();log('Probando otra URL: '+u);attach(u);return}
   if(tryServer(cur))return;
   say('No se pudo cargar «'+(cur&&cur.title||'vídeo').slice(0,50)+'». Saltando…',true);
