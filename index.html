@@ -160,6 +160,10 @@ function classify(line){
     const k=u.searchParams.get('viewkey');
     return k&&/^\w+$/.test(k)?{type:'embed',src:'https://www.pornhub.com/embed/'+k,page:line,title:'Vídeo '+k}:null;
   }
+  if(h==='rumble.com'){
+    // El ID de la página no es el del reproductor incrustado: solo yt-dlp sabe pasar de uno a otro
+    return/^\/(v[\w]+-.*\.html|embed\/v[\w]+)/.test(u.pathname)?{type:'srv',page:line,title:'Rumble'}:null;
+  }
   if(h==='twitch.tv'||h==='clips.twitch.tv'){
     const p=u.pathname.split('/').filter(Boolean);
     const mk=(q,t)=>({type:'embed',twitch:q,page:line,title:t});
@@ -183,6 +187,8 @@ function classify(line){
   if(/\.(txt|json|m3u)$/i.test(u.pathname))return{type:'list',url:line};
   let name=u.pathname.split('/').filter(Boolean).pop()||u.hostname;
   try{name=decodeURIComponent(name)}catch(e){}
+  // Una página web (.html, .php…) no es un archivo de vídeo: solo el servidor puede sacarle el vídeo
+  if(/\.(html?|php\d?|aspx?)$/i.test(u.pathname))return{type:'srv',page:line,title:name};
   return{type:'video',url:line,title:name};
 }
 async function fetchList(url){
@@ -408,7 +414,7 @@ function play(item){
   stopDM();
   // En vídeos directos y Dailymotion el formato se conoce más tarde; mientras tanto se mantiene el actual
   if(!((item.type==='video'||item.type==='dm'||item.type==='srv')&&item.vertical===undefined))layout(!!item.vertical);
-  log('Reproducir ['+item.type+'] '+(item.url||item.src||item.id||item.list||''));
+  log('Reproducir ['+item.type+'] '+(item.url||item.src||item.id||item.list||item.page||''));
   if(item.type==='embed')$('#logBox').open=true;
   if(item.type!=='embed'&&emb.getAttribute('src')){emb.removeAttribute('src')}
   if(item.type==='video'){
@@ -455,7 +461,8 @@ async function attach(url){
 function pageOf(it){return it?(it.page||(it.type==='yt'?'https://www.youtube.com/watch?v='+it.id:it.url)||''):''}
 // Lo usan los fallos automáticos. Devuelve true si ha tomado el relevo (para no saltar al siguiente vídeo).
 function tryServer(it){
-  if(!it||it.srvTried||!$('#viaSrv').checked||!srvBase())return false;
+  if(!it||it.srvTried||!$('#viaSrv').checked)return false;
+  if(!srvBase()){log('Plan B no disponible: no hay servidor configurado (sección «Descargas»)');return false}
   const page=pageOf(it);
   if(!/^https?:/i.test(page))return false;
   log('Plan B: probando con el servidor → '+page);
@@ -465,15 +472,19 @@ function tryServer(it){
 async function playViaServer(item,page,manual){
   item.srvTried=true;
   const base=srvBase();
-  if(!base){$('#dlBox').open=true;say('Configura primero la dirección de tu servidor.',true);return}
+  if(!base){
+    log('Este vídeo necesita el servidor yt-dlp, pero no hay dirección configurada (sección «Descargas»)');
+    $('#dlBox').open=true;say('Este enlace necesita tu servidor yt-dlp: configúralo en «Descargas» y pulsa Guardar.',true);return;
+  }
   say('Pidiendo el vídeo a tu servidor…');
+  log('Pidiendo al servidor: '+page);
   try{
     const key=encodeURIComponent($('#srvKey').value);
     const r=await fetch(base+'/resolve?url='+encodeURIComponent(page)+'&key='+key);
     const d=await r.json().catch(()=>({}));
     if(!r.ok||!d.stream)throw new Error(d.error||('HTTP '+r.status));
     if(cur!==item)return;
-    log('  servidor: modo '+d.mode+(d.duration?' · '+d.duration+' s':''));
+    log('  servidor: modo '+d.mode+(d.height?' · '+d.height+'p':'')+(d.duration?' · '+d.duration+' s':''));
     // Se apaga cualquier otro reproductor y se usa el <video> normal de la página
     stopYT();ytBox.hidden=true;stopDM();
     const emb=$('#emb');emb.hidden=true;emb.removeAttribute('src');

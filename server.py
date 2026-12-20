@@ -14,6 +14,7 @@ Uso:
     pip install flask yt-dlp requests
     ffmpeg instalado y en el PATH (solo hace falta para el modo "mux")
     KEY=mi-clave-secreta python server.py        (en Windows: set KEY=mi-clave-secreta y luego python server.py)
+    Opcional: MAX_ALTURA=720 (tope de resolución al reproducir; por defecto 1080, 0 = sin tope), PORT=8787
 
 Pruebas en el navegador:
     http://localhost:8787/ping?key=mi-clave-secreta
@@ -38,13 +39,16 @@ from yt_dlp.version import __version__ as YTDLP_VERSION
 
 KEY = os.environ.get("KEY", "cambia-esta-clave")  # contraseña sencilla para que nadie más lo use
 PORT = int(os.environ.get("PORT", "8787"))
+ALTURA_MAX = int(os.environ.get("MAX_ALTURA", "1080"))  # tope de resolución al reproducir (0 = sin tope)
 app = Flask(__name__)
 
 # Para reproducir se prefiere un único archivo directo (sin ffmpeg); si no existe, HLS, y como último
 # recurso vídeo+audio por separado (que ffmpeg une al vuelo).
+_H = f"[height<=?{ALTURA_MAX}]" if ALTURA_MAX else ""  # "<=?" admite también formatos sin altura conocida
 FORMATO_REPRODUCCION = (
-    "best[protocol=https][ext=mp4]/best[protocol=http][ext=mp4]/"
-    "best[protocol=https]/best[protocol=http]/best/bv*+ba"
+    f"best{_H}[protocol=https][ext=mp4]/best{_H}[protocol=http][ext=mp4]/"
+    f"best{_H}[protocol=https]/best{_H}[protocol=http]/"
+    f"best{_H}/bv*{_H}+ba/best"
 )
 
 CACHE = {}  # id -> {"mode", "inputs", "ts"}: lo que /resolve averiguó, para que /stream lo use
@@ -177,12 +181,14 @@ def resolve():
 
     sid = cache_put({"mode": modo, "inputs": entradas})
     w, h = info.get("width"), info.get("height")
+    print(f"[resolve] {request.args['url'][:90]} -> formato {info.get('format_id')} {h or '?'}p modo {modo}", flush=True)
     return jsonify(
         ok=True,
         mode=modo,
         stream="/stream?id=" + sid,  # la página le añade &key=...
         title=info.get("title") or "",
         duration=info.get("duration"),
+        height=h,
         vertical=bool(w and h and h > w),
     )
 
