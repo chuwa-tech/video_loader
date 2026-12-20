@@ -31,6 +31,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from functools import lru_cache
 from urllib.parse import urlsplit
 
 import requests
@@ -85,7 +86,8 @@ def limpio(e):
 def ping():
     if request.args.get("key") != KEY:
         return jsonify(error="clave incorrecta"), 403
-    return jsonify(ok=True, yt_dlp=YTDLP_VERSION, ffmpeg=bool(shutil.which("ffmpeg")))
+    return jsonify(ok=True, yt_dlp=YTDLP_VERSION, ffmpeg=bool(shutil.which("ffmpeg")),
+                   hls_extension_picky=ffmpeg_admite_extension_picky())
 
 
 # ---------------------------------------------------------------------------
@@ -136,6 +138,21 @@ def cache_put(entry):
     return sid
 
 
+@lru_cache(maxsize=1)
+def ffmpeg_admite_extension_picky():
+    """Las versiones recientes de ffmpeg rechazan por seguridad los segmentos HLS con extensiones 'raras'
+    (.tar, .html...), como hace Rumble. Se desactiva con -extension_picky 0, pero solo si esta ffmpeg
+    conoce la opción (en versiones anteriores pasarla provoca un error)."""
+    ff = shutil.which("ffmpeg")
+    if not ff:
+        return False
+    try:
+        r = subprocess.run([ff, "-hide_banner", "-h", "demuxer=hls"], capture_output=True, text=True, timeout=10)
+        return "extension_picky" in (r.stdout + r.stderr)
+    except Exception:
+        return False
+
+
 def elegir_fuente(info):
     """Decide cómo servir el vídeo: 'proxy' (reenviar tal cual) o 'mux' (pasar por ffmpeg)."""
     cabeceras = info.get("http_headers") or {}
@@ -143,16 +160,20 @@ def elegir_fuente(info):
     formatos = info.get("requested_formats")
     if formatos:  # vídeo y audio por separado: ffmpeg los une sin recodificar (el vídeo va primero)
         formatos = sorted(formatos, key=lambda f: (f.get("vcodec") or "none") == "none")
-        return "mux", [{"url": f["url"], "headers": f.get("http_headers") or cabeceras} for f in formatos]
+        return "mux", [
+            {"url": f["url"], "headers": f.get("http_headers") or cabeceras,
+             "hls": str(f.get("protocol") or "").startswith("m3u8")}
+            for f in formatos
+        ]
 
     url = info.get("url")
     if not url:
         raise ValueError("yt-dlp no devolvió una URL directa para este vídeo")
     proto = info.get("protocol") or ""
     if proto.startswith("m3u8") or urlsplit(url).path.endswith(".m3u8"):
-        return "mux", [{"url": url, "headers": cabeceras}]
+        return "mux", [{"url": url, "headers": cabeceras, "hls": True}]
     if proto in ("http", "https"):
-        return "proxy", [{"url": url, "headers": cabeceras}]
+        return "proxy", [{"url": url, "headers": cabeceras, "hls": False}]
     raise ValueError("protocolo no soportado: " + (proto or "desconocido"))
 
 
@@ -244,6 +265,8 @@ def stream_mux(entradas):
     for e in entradas:
         if inicio:
             cmd += ["-ss", str(inicio)]
+        if e.get("hls") and ffmpeg_admite_extension_picky():
+            cmd += ["-extension_picky", "0"]  # acepta segmentos con extensión no estándar (.tar, .html...)
         # ffmpeg no sabe descomprimir gzip: si se le pide, el servidor puede devolver una lista ilegible
         cab = "".join(f"{k}: {v}\r\n" for k, v in e["headers"].items() if k.lower() != "accept-encoding")
         if cab:

@@ -185,7 +185,7 @@ Para cambiar la política de calidad, este es el único sitio (ver [§7.5](#75-c
 ```python
 CACHE[id] = {
     "mode":   "proxy" | "mux",
-    "inputs": [ {"url": "https://…", "headers": {"User-Agent": "…", …}}, … ],
+    "inputs": [ {"url": "https://…", "headers": {"User-Agent": "…", …}, "hls": false}, … ],
     "ts":     1766228000.12      # time.time() al guardarlo
 }
 ```
@@ -228,9 +228,9 @@ Purga entradas caducadas, genera un id aleatorio (`secrets.token_urlsafe(9)`, ~7
 #### `GET /ping?key=…`
 Comprueba clave y estado. Respuesta:
 ```json
-{"ok": true, "yt_dlp": "2026.12.12", "ffmpeg": true}
+{"ok": true, "yt_dlp": "2026.12.12", "ffmpeg": true, "hls_extension_picky": false}
 ```
-`ffmpeg` es `true` si `shutil.which("ffmpeg")` lo encuentra. La página lo usa en «Probar conexión».
+`hls_extension_picky` indica si tu ffmpeg conoce la opción `-extension_picky` (ver §3.8). `ffmpeg` es `true` si `shutil.which("ffmpeg")` lo encuentra. La página lo usa en «Probar conexión».
 
 #### `GET /download?url=…&key=…`
 Sin cambios funcionales. Descarga a un directorio temporal con yt-dlp (`format: best[ext=mp4]/best`, `noplaylist`, `restrictfilenames`) y devuelve el archivo como adjunto (`send_file(..., as_attachment=True)`). El directorio temporal se borra al terminar la respuesta (`call_on_close`) o si falla.
@@ -308,7 +308,7 @@ Orden de construcción de la orden (importante: las opciones de entrada van **an
 
 ```text
 ffmpeg -hide_banner -loglevel error -nostdin
-  [por cada entrada:]  [-ss T]  [-headers "K: V\r\n…"]  -i URL
+  [por cada entrada:]  [-ss T]  [-extension_picky 0 (HLS)]  [-headers "K: V\r\n…"]  -i URL
   [si 2 entradas:]     -map 0:v:0 -map 1:a:0
   [si 1 entrada:]      -bsf:a aac_adtstoasc
   -c copy
@@ -322,6 +322,7 @@ ffmpeg -hide_banner -loglevel error -nostdin
 | `-ss T` (antes de cada `-i`) | Salta al punto `T` (parámetro `t` de `/stream`). Con `-c copy` solo puede empezar en un **fotograma clave** (en HLS, en la práctica en el inicio de un segmento), así que es aproximado. |
 | `-headers` | Cabeceras HTTP de yt-dlp. Cada línea debe terminar en `\r\n`. Solo aplica a entradas http(s). |
 | `-map 0:v:0 -map 1:a:0` | Con vídeo y audio separados: vídeo de la entrada 0, audio de la 1. |
+| `-extension_picky 0` (solo en entradas HLS y solo si tu ffmpeg la conoce) | Las ffmpeg recientes rechazan por seguridad los segmentos HLS cuyas URLs tienen una extensión «rara» (`.tar`, `.html`…), con el error `is not in allowed_segment_extensions`. Rumble sirve así sus segmentos (`…/4lCmB.jaa.tar?r_file=media-0.ts`). `ffmpeg_admite_extension_picky()` comprueba una vez (`ffmpeg -h demuxer=hls`) si la opción existe, porque en versiones anteriores pasarla es un error. |
 | `-bsf:a aac_adtstoasc` | **Imprescindible con HLS**: el audio AAC de los `.ts` está en formato ADTS y no cabe tal cual en un MP4 (sin esto el vídeo se corta a los ~0,3 s con «Malformed AAC bitstream»). Solo se añade con 1 entrada. Si el audio de un HLS no fuera AAC, este filtro fallaría. |
 | `-c copy` | Copia las pistas sin recodificar. |
 | `-movflags frag_keyframe+empty_moov+default_base_moof` | Produce un MP4 «en streaming» (cabecera vacía y fragmentos), que se puede emitir sin conocer el final ni poder retroceder en el archivo. |
@@ -808,6 +809,7 @@ pip install -U yt-dlp
 | `Unsupported URL` | yt-dlp no soporta el sitio o hace falta actualizarlo | `pip install -U yt-dlp`; probar `yt-dlp -F URL`. |
 | `este vídeo necesita ffmpeg…` (501) | Sin ffmpeg en el `PATH` | Instalarlo y reiniciar el servidor. |
 | El vídeo del plan B da `código 4` | (a) ffmpeg falló: el Registro mostrará `motivo: ffmpeg falló: …`; (b) el servidor sí entrega vídeo pero con un códec no soportado (HEVC…) | (a) leer el motivo y la consola del servidor (`[ffmpeg]`); (b) §7.4 (recodificar). |
+| `ffmpeg falló: … is not in allowed_segment_extensions` (p. ej. Rumble) | ffmpeg reciente rechaza segmentos HLS con extensión `.tar`/`.html` | Ya se maneja con `-extension_picky 0`. Si tu ffmpeg es antiguo y no tiene esa opción, el problema no debería darse; si es muy nuevo y aun así falla, actualiza el servidor y revisa `/ping` (`hls_extension_picky`). |
 | HLS por plan B: se corta a los ~0,3 s | Falta `-bsf:a aac_adtstoasc` | Ya incluido; si modificas `stream_mux`, no lo quites en HLS. |
 | En modo `mux` la barra no salta | Es normal (MP4 fragmentado sin longitud) | Usar un formato directo (modo `proxy`) si existe. |
 | `404 enlace caducado` | Servidor reiniciado o pasaron >3 h | Volver a pulsar 🛠 / recargar el vídeo. |
