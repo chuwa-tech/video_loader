@@ -60,9 +60,11 @@ input[type=text],input[type=password]{width:100%;margin:6px 0;background:#0c0e12
   <button id="prevBtn">◀ Anterior</button>
   <button id="nextBtn" class="main">🎲 Aleatorio</button>
   <button id="dlBtn" title="Descargar este vídeo con tu servidor">⬇</button>
+  <button id="srvPlayBtn" title="Reproducir este vídeo a través de tu servidor (yt-dlp)">🛠</button>
 </div>
 <label class="opt"><input type="checkbox" id="auto" checked> Pasar al siguiente al terminar</label>
 <label class="opt"><input type="checkbox" id="rnd"> Empezar en un punto aleatorio del vídeo</label>
+<label class="opt"><input type="checkbox" id="viaSrv" checked> Si un vídeo falla, probar con mi servidor (yt-dlp)</label>
 <label class="opt">Formato del reproductor
   <select id="fmt">
     <option value="auto">Automático (según el vídeo)</option>
@@ -76,7 +78,7 @@ input[type=text],input[type=password]{width:100%;margin:6px 0;background:#0c0e12
   <input type="text" id="srvUrl" placeholder="Dirección del servidor, p. ej. https://mi-servidor.ejemplo.com" autocomplete="off" autocapitalize="off">
   <input type="password" id="srvKey" placeholder="Clave del servidor" autocomplete="off">
   <div class="row" style="margin:0"><button id="srvSave" class="main">Guardar</button><button id="srvTest">Probar conexión</button></div>
-  <small>Solo se usa al pulsar ⬇ para descargar el vídeo que se está viendo; la reproducción no pasa por tu servidor. La página y el servidor deben usar ambos https (o ambos http).</small>
+  <small>Se usa para descargar (⬇) y como plan B de reproducción (🛠, o automáticamente cuando un vídeo falla si la casilla está marcada); en ese caso el vídeo pasa por tu servidor. Si el servidor no está configurado, nada de esto se activa. La página y el servidor deben usar ambos https (o ambos http).</small>
 </details>
 
 <details id="dmCfg">
@@ -99,7 +101,7 @@ input[type=text],input[type=password]{width:100%;margin:6px 0;background:#0c0e12
     <label class="btn" for="files">📁 Añadir archivos locales</label>
     <input type="file" id="files" accept="video/*" multiple>
   </div>
-  <small>Admitido: enlaces directos (.mp4, .webm, .m3u8…), vídeos y listas de YouTube (los Shorts se ven en vertical), vídeos y reels de Dailymotion (con paso automático y formato vertical), directos, vídeos y clips de Twitch (la página debe estar alojada en un sitio web), enlaces de Doodstream (se abren en su reproductor incrustado, sin paso automático), vídeos o canales enteros de Odysee (pega el enlace del canal, p. ej. odysee.com/@Canal:b, para mezclar todos sus vídeos), y enlaces a un .txt/.json con una lista de URLs (el servidor debe permitir CORS). Las líneas que empiezan por # se ignoran. Las fuentes se guardan en este navegador.</small>
+  <small>Admitido: enlaces directos (.mp4, .webm, .m3u8…), vídeos y listas de YouTube (los Shorts se ven en vertical), vídeos y reels de Dailymotion (con paso automático y formato vertical), directos, vídeos y clips de Twitch (la página debe estar alojada en un sitio web), enlaces de Doodstream (se abren en su reproductor incrustado, sin paso automático), vídeos o canales enteros de Odysee (pega el enlace del canal, p. ej. odysee.com/@Canal:b, para mezclar todos sus vídeos), y enlaces a un .txt/.json con una lista de URLs (el servidor debe permitir CORS). Las líneas que empiezan por # se ignoran. Para forzar que un enlace se reproduzca con tu servidor, antepón «srv:» (p. ej. srv:https://sitio.com/video). Las fuentes se guardan en este navegador.</small>
 </details>
 </main>
 
@@ -122,6 +124,11 @@ function loadScript(src){return new Promise((res,rej)=>{const s=document.createE
 
 /* ---------- Interpretar fuentes ---------- */
 function classify(line){
+  if(/^srv:/i.test(line)){
+    const p=line.slice(4).trim();
+    try{const x=new URL(p);if(/^https?:$/.test(x.protocol))return{type:'srv',page:p,title:x.hostname}}catch(e){}
+    return null;
+  }
   let u;try{u=new URL(line)}catch(e){return null}
   if(!/^https?:$/.test(u.protocol))return null;
   const h=u.hostname.replace(/^(www|m|music)\./,'');
@@ -218,7 +225,7 @@ async function build(){
       if(!seen.has(k)){seen.add(k);out.push(it||{type:'embed',src:c.embed,page:c.embed.replace('/$/embed/','/'),title:c.title,why})}
       return;
     }
-    const key=c.type+'|'+(c.url||c.id||c.list||c.src||c.twitch);
+    const key=c.type+'|'+(c.url||c.id||c.list||c.src||c.twitch||c.page);
     if(seen.has(key))return;
     seen.add(key);out.push(c);
   }
@@ -376,6 +383,7 @@ async function playDM(item){
       if(cur!==item)return;
       let d='';try{d=JSON.stringify(s&&(s.playerError||s)).slice(0,200)}catch(x){}
       log('Error de Dailymotion '+d);
+      if(tryServer(item))return;
       say('Este vídeo de Dailymotion no se puede reproducir aquí. Saltando…',true);
       setTimeout(skipOnError,1500);
     });
@@ -395,11 +403,11 @@ async function playDM(item){
 }
 
 function play(item){
-  cur=item;idle.hidden=true;titleEl.textContent=item.title||'';say('');
+  cur=item;item.srvTried=false;idle.hidden=true;titleEl.textContent=item.title||'';say('');
   const emb=$('#emb');
   stopDM();
   // En vídeos directos y Dailymotion el formato se conoce más tarde; mientras tanto se mantiene el actual
-  if(!((item.type==='video'||item.type==='dm')&&item.vertical===undefined))layout(!!item.vertical);
+  if(!((item.type==='video'||item.type==='dm'||item.type==='srv')&&item.vertical===undefined))layout(!!item.vertical);
   log('Reproducir ['+item.type+'] '+(item.url||item.src||item.id||item.list||''));
   if(item.type==='embed')$('#logBox').open=true;
   if(item.type!=='embed'&&emb.getAttribute('src')){emb.removeAttribute('src')}
@@ -420,6 +428,7 @@ function play(item){
       else if(item.why)say('Odysee no respondió ('+item.why+'). Si el vídeo no carga, ábrelo con el enlace de abajo.',true);
       else say('Reproductor incrustado: no avisa al terminar, usa «Aleatorio» para cambiar.');
     }else if(item.type==='dm'){stopYT();ytBox.hidden=true;emb.hidden=true;playDM(item)}
+    else if(item.type==='srv'){stopYT();ytBox.hidden=true;emb.hidden=true;playViaServer(item,item.page)}
     else{emb.hidden=true;ytBox.hidden=false;playYT(item)}
   }
   const lnk=$('#openLnk');
@@ -442,6 +451,49 @@ async function attach(url){
   v.src=url;
   v.play().catch(()=>say('Pulsa ▶ para reproducir.'));
 }
+/* ---------- Plan B: reproducir a través de tu servidor (yt-dlp) ---------- */
+function pageOf(it){return it?(it.page||(it.type==='yt'?'https://www.youtube.com/watch?v='+it.id:it.url)||''):''}
+// Lo usan los fallos automáticos. Devuelve true si ha tomado el relevo (para no saltar al siguiente vídeo).
+function tryServer(it){
+  if(!it||it.srvTried||!$('#viaSrv').checked||!srvBase())return false;
+  const page=pageOf(it);
+  if(!/^https?:/i.test(page))return false;
+  log('Plan B: probando con el servidor → '+page);
+  playViaServer(it,page);
+  return true;
+}
+async function playViaServer(item,page,manual){
+  item.srvTried=true;
+  const base=srvBase();
+  if(!base){$('#dlBox').open=true;say('Configura primero la dirección de tu servidor.',true);return}
+  say('Pidiendo el vídeo a tu servidor…');
+  try{
+    const key=encodeURIComponent($('#srvKey').value);
+    const r=await fetch(base+'/resolve?url='+encodeURIComponent(page)+'&key='+key);
+    const d=await r.json().catch(()=>({}));
+    if(!r.ok||!d.stream)throw new Error(d.error||('HTTP '+r.status));
+    if(cur!==item)return;
+    log('  servidor: modo '+d.mode+(d.duration?' · '+d.duration+' s':''));
+    // Se apaga cualquier otro reproductor y se usa el <video> normal de la página
+    stopYT();ytBox.hidden=true;stopDM();
+    const emb=$('#emb');emb.hidden=true;emb.removeAttribute('src');
+    if(d.title){item.title=d.title;titleEl.textContent=d.title}
+    item.page=page;
+    if(typeof d.vertical==='boolean'){item.vertical=d.vertical;layout(d.vertical)}
+    let url=base+d.stream+'&key='+key;
+    // En modo ffmpeg ("mux") el flujo no admite saltos: el punto aleatorio lo calcula el servidor (aproximado)
+    if(d.mode==='mux'&&rnd.checked&&d.duration>30)url+='&t='+Math.floor(Math.random()*d.duration*.8);
+    item._alts=[];
+    v.hidden=false;attach(url);
+    say(d.mode==='mux'?'Reproduciendo con tu servidor (ffmpeg): sin barra de saltos.':'');
+  }catch(e){
+    if(cur!==item)return;
+    log('Servidor: '+niceErr(e));
+    if(manual){say('El servidor no pudo con este vídeo: '+niceErr(e).slice(0,140),true);return}
+    say('El servidor tampoco pudo con este vídeo ('+niceErr(e).slice(0,100)+'). Saltando…',true);
+    setTimeout(skipOnError,2000);
+  }
+}
 v.addEventListener('ended',()=>{if(auto.checked)next()});
 v.addEventListener('playing',()=>{errs=0;say('')});
 v.addEventListener('loadedmetadata',()=>{
@@ -452,6 +504,7 @@ v.addEventListener('error',()=>{
   if(!v.getAttribute('src')&&!hls)return;
   log('Error del vídeo: código '+(v.error?v.error.code:'?')+' '+(v.error&&v.error.message||''));
   if(cur&&cur._alts&&cur._alts.length){const u=cur._alts.shift();log('Probando otra URL: '+u);attach(u);return}
+  if(tryServer(cur))return;
   say('No se pudo cargar «'+(cur&&cur.title||'vídeo').slice(0,50)+'». Saltando…',true);
   setTimeout(skipOnError,1500);
 });
@@ -506,6 +559,7 @@ function ytState(e){
 }
 function ytErr(e){
   log('Error de YouTube '+(e&&e.data)+(e&&e.data===153?' (la página debe abrirse desde una dirección https://, no como archivo)':''));
+  if(cur&&cur.type==='yt'&&tryServer(cur))return;
   say('Este vídeo de YouTube no se puede reproducir aquí. Saltando…',true);
   setTimeout(skipOnError,1500);
 }
@@ -551,18 +605,25 @@ $('#srvTest').addEventListener('click',async()=>{
     log('Probando servidor '+base);
     const r=await fetch(base+'/ping?key='+encodeURIComponent($('#srvKey').value));
     const d=await r.json();
-    if(d.ok)say('Servidor conectado ✓ (yt-dlp '+d.yt_dlp+')');
+    if(d.ok)say('Servidor conectado ✓ (yt-dlp '+d.yt_dlp+(d.ffmpeg?', ffmpeg ✓':', SIN ffmpeg: no funcionarán HLS ni vídeo+audio separados')+')');
     else say('El servidor responde, pero la clave es incorrecta.',true);
   }catch(e){
     log('Servidor: '+niceErr(e));
     say('No se pudo conectar. Revisa la dirección y que ambos usen https (o ambos http).',true);
   }
 });
+$('#srvPlayBtn').addEventListener('click',()=>{
+  if(!cur){say('Primero reproduce un vídeo.',true);return}
+  const page=pageOf(cur);
+  if(!/^https?:/i.test(page)){say('Este vídeo no tiene un enlace web que enviar al servidor.',true);return}
+  playViaServer(cur,page,true);
+});
+$('#viaSrv').addEventListener('change',()=>store('va_viasrv',$('#viaSrv').checked?'1':'0'));
 $('#dlBtn').addEventListener('click',()=>{
   if(!cur){say('Primero reproduce un vídeo.',true);return}
   const base=srvBase();
   if(!base){$('#dlBox').open=true;say('Configura primero la dirección de tu servidor.',true);return}
-  const page=cur.page||(cur.type==='yt'?'https://www.youtube.com/watch?v='+cur.id:cur.url)||'';
+  const page=pageOf(cur);
   if(!page){say('No tengo el enlace original de este vídeo.',true);return}
   if(/^blob:/.test(page)){say('Es un archivo de tu móvil: ya lo tienes guardado.');return}
   const href=base+'/download?url='+encodeURIComponent(page)+'&key='+encodeURIComponent($('#srvKey').value);
@@ -577,9 +638,10 @@ if(recall('va_srvkey'))$('#srvKey').value=recall('va_srvkey');
 const saved=recall('va_sources');
 if(saved){txt.value=saved;$('#idleHint').textContent='Fuentes guardadas cargadas'}
 if(recall('va_auto')==='0')auto.checked=false;
+if(recall('va_viasrv')==='0')$('#viaSrv').checked=false;
 if(recall('va_rnd')==='1')rnd.checked=true;
 {const f=recall('va_fmt');if(f==='auto'||f==='h'||f==='v')fmtSel.value=f}
 })();
 </script>
 </body>
-</html>
+</html>
