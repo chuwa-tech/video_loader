@@ -1,13 +1,17 @@
 # Documentación técnica: reproductor de vídeos aleatorios + servidor yt-dlp
 
-Documento de referencia para entender, depurar y modificar el código. Describe los dos archivos del proyecto:
+Documento de referencia para entender, depurar y modificar el código. Describe el proyecto, que ahora está **modularizado** (fase 1: solo la página; `server.py` sigue siendo un único archivo):
 
-| Archivo | Qué es | Tamaño aprox. |
-|---|---|---|
-| `index.html` | Reproductor: una sola página (HTML + CSS + JS sin dependencias, salvo SDKs externos que carga bajo demanda). | ~645 líneas |
-| `server.py` | Servidor Flask (Python) con yt-dlp y ffmpeg. Lo usa la página para descargar y como «plan B» de reproducción. | ~270 líneas |
+| Archivo / carpeta | Qué es |
+|---|---|
+| `index.html` | Cascarón de la página: solo el marcado (HTML). Carga `css/styles.css` y `js/main.js`. |
+| `css/styles.css` | Estilos (antes dentro de `<style>`). |
+| `js/**` | Lógica de la página dividida en módulos ES (ver [§4](#4-reproductor-indexhtml)). Sin dependencias, salvo SDKs externos que se cargan bajo demanda. |
+| `server.py` | Servidor Flask (Python) con yt-dlp y ffmpeg. Lo usa la página para descargar y como «plan B» de reproducción. Sin cambios en esta fase. |
 
-> Los números de línea son orientativos y corresponden a la versión entregada junto a este documento. Si editas los archivos se desplazarán; busca por el nombre de la función.
+> **Importante:** los módulos ES **no funcionan abriendo `index.html` con doble clic (`file://`)**. Hay que servir la carpeta por http, p. ej. `python -m http.server 8000` dentro de la carpeta del proyecto y abrir `http://localhost:8000/`.
+>
+> Los nombres de función citados en este documento se buscan por nombre; la tabla de §4.1 indica en qué módulo vive cada una. Algunas descripciones de §4.2–§4.14 (y de los flujos de §5) hablan de «la IIFE» o del «archivo»: el comportamiento es el mismo, solo cambia el módulo.
 
 ---
 
@@ -16,7 +20,7 @@ Documento de referencia para entender, depurar y modificar el código. Describe 
 1. [Visión general y arquitectura](#1-visión-general-y-arquitectura)
 2. [Puesta en marcha](#2-puesta-en-marcha)
 3. [Servidor (`server.py`)](#3-servidor-serverpy)
-4. [Reproductor (`index.html`)](#4-reproductor-indexhtml)
+4. [Reproductor (`index.html` + `js/`)](#4-reproductor-indexhtml)
 5. [Flujos completos paso a paso](#5-flujos-completos-paso-a-paso)
 6. [Almacenamiento local y ajustes](#6-almacenamiento-local-y-ajustes)
 7. [Cómo ampliar el proyecto (recetas)](#7-cómo-ampliar-el-proyecto-recetas)
@@ -125,7 +129,7 @@ http://localhost:8787/resolve?url=https://sitio.com/video&key=mi-clave-secreta
 
 ### 2.4 Configurar la página
 
-1. Abre `index.html` (idealmente servido desde http/https; Twitch y YouTube lo exigen, ver [§10](#10-limitaciones-conocidas-y-estado-de-las-pruebas)).
+1. Sirve la carpeta del proyecto por http (`python -m http.server 8000`) y abre `http://localhost:8000/`. Es obligatorio para los módulos ES y, además, Twitch y YouTube lo exigen (ver [§10](#10-limitaciones-conocidas-y-estado-de-las-pruebas)).
 2. Despliega **«Descargas (tu servidor yt-dlp)»**, escribe la dirección (p. ej. `http://localhost:8787`) y la clave, pulsa **Guardar** y **Probar conexión**.
 3. La prueba debe responder `Servidor conectado ✓ (yt-dlp X, ffmpeg ✓)`.
 
@@ -353,15 +357,58 @@ Consecuencias del streaming fragmentado:
 
 ---
 
-## 4. Reproductor (`index.html`)
+## 4. Reproductor (`index.html` + `js/`)
 
-### 4.1 Estructura del archivo
+### 4.1 Estructura de módulos
 
-| Zona | Líneas aprox. | Contenido |
-|---|---|---|
-| `<head>` + `<style>` | 1-40 | Variables CSS (`--bg`, `--card`, `--line`, `--txt`, `--mut`, `--acc`) y estilos. |
-| Marcado (`<main>`) | 42-105 | Escenario, botones, opciones, paneles `<details>`. |
-| `<script>` (IIFE) | 108-645 | Toda la lógica. Envuelto en `(function(){ … })()`: nada es global salvo lo que se asigne a `window`. |
+```
+index.html              marcado (sin CSS ni JS en línea)
+css/styles.css          variables CSS (--bg, --card, --line, --txt, --mut, --acc) y estilos
+js/
+  main.js               punto de entrada: conecta hooks, eventos de la interfaz, ajustes guardados
+  dom.js                referencias a elementos ($, v, ytBox, emb, statusEl, …)
+  state.js              estado compartido: objeto `state`
+  hooks.js              next / skip / fail (rompe dependencias circulares)
+  util.js               store, recall, shuffle, loadScript, niceErr
+  ui.js                 log, say, updCount, layout, initErrorLogging
+  sources.js            classify, build (fetchList interna)
+  odysee.js             odyVideo, odyChannel (API pública de LBRY)
+  navigation.js         next, prev, skipOnError (pickNext interna)
+  playback.js           play(item): despachador por tipo
+  fallback.js           pageOf, tryServer, playViaServer, fail  (plan B)
+  server-api.js         srvBase, ping, resolveVideo, streamUrl, downloadUrl, diagStream
+  players/
+    native.js           <video> + hls.js: attach, nativePlayer, initNative
+    youtube.js          youtubePlayer (IFrame API, listas)
+    dailymotion.js      dailymotionPlayer (SDK; si falla, iframe) y stopDM
+    embed.js            embedPlayer (Doodstream, Pornhub, Twitch, Odysee de reserva)
+```
+
+**Dónde está ahora cada función** (nombre en el antiguo archivo único → módulo):
+
+| Antes (dentro de la IIFE) | Ahora |
+|---|---|
+| `store`, `recall`, `shuffle`, `loadScript`, `niceErr` | `util.js` |
+| `log`, `say`, `updCount`, `layout`, listeners `error`/`unhandledrejection` | `ui.js` |
+| `classify`, `fetchList`, `build` | `sources.js` |
+| `lbry`, `claimToItem`, `odyVideo`, `odyChannel` | `odysee.js` |
+| `pickNext`, `next`, `prev`, `skipOnError` | `navigation.js` |
+| `play` | `playback.js` (cada rama por tipo pasa al `play` del reproductor correspondiente) |
+| `attach`, listeners del `<video>` | `players/native.js` |
+| `embedSrc` y la rama `embed` de `play` | `players/embed.js` |
+| `dmAPI`, `dmInfo`, `stopDM`, `playDM` | `players/dailymotion.js` |
+| `ytAPI`, `playYT`, `ytState`, `ytErr`, `stopYT` | `players/youtube.js` |
+| `pageOf`, `tryServer`, `playViaServer` | `fallback.js` |
+| `diagStream`, `srvBase`, y las llamadas `fetch` a `/ping`, `/resolve`, `/download` | `server-api.js` |
+| `start`, botones, atajos, ajustes guardados, «Descargas» | `main.js` |
+
+**Convenciones de la modularización**
+
+- **Estado compartido en `state`** (`pool`, `bag`, `hist`, `pos`, `cur`, `errs`, `locals`): un módulo ES no puede reasignar una variable importada, por eso se muta `state.cur = …`, `state.pool = …`. En el código antiguo `cur`, `pool`, etc. eran variables sueltas (§4.3 describe su significado, que no cambia).
+- **`hooks`** (`next`, `skip`, `fail`): los reproductores necesitan «pasar al siguiente» y «fallo → plan B o saltar», pero importar `navigation.js`/`fallback.js` crearía ciclos (`fallback` importa los reproductores). `main.js` asigna las funciones reales a `hooks` al arrancar.
+- **Interfaz de reproductor**: cada reproductor exporta `{ play(item), stop() }`. `playback.js` apaga todos los demás y llama al elegido. El tipo `srv` no tiene reproductor propio: llama a `playViaServer`.
+- **`fail(item, mensaje, retardo, sinServidor)`** (en `fallback.js`) centraliza el patrón que antes estaba repetido en tres sitios: intentar el plan B (`tryServer`) y, si no toma el relevo, mostrar el mensaje y `setTimeout(skipOnError, retardo)`. Las listas de YouTube pasan `sinServidor = true` (el plan B solo se probaba con vídeos sueltos).
+- **Grafo de dependencias (sin ciclos):** `util`, `dom`, `state`, `hooks` (hojas) ← `ui` ← `odysee` ← `sources`; `server-api` ← `players/*` ← `fallback` ← `playback` ← `navigation` ← `main`.
 
 ### 4.2 Marcado: elementos y sus `id`
 
@@ -389,7 +436,7 @@ Consecuencias del streaming fragmentado:
 
 Solo **uno** de `v`, `yt`, `dm`, `emb` debe estar visible a la vez. `play()` y `playViaServer()` se encargan de ocultar los demás (ver [§4.8](#48-reproducción-play)).
 
-### 4.3 Estado global (dentro de la IIFE)
+### 4.3 Estado global (objeto `state` y variables de módulo)
 
 | Variable | Tipo | Descripción |
 |---|---|---|
@@ -400,9 +447,11 @@ Solo **uno** de `v`, `yt`, `dm`, `emb` debe estar visible a la vez. `play()` y `
 | `cur` | `Item \| null` | Elemento en reproducción. **Todas las operaciones asíncronas comprueban `cur!==item`** para descartar resultados obsoletos. |
 | `errs` | number | Errores consecutivos (se pone a 0 al reproducir con éxito). |
 | `locals` | `Item[]` | Archivos locales añadidos (URLs `blob:`). |
-| `hls` | `Hls \| null` | Instancia de hls.js activa. |
-| `dmLib`, `dmLibPid`, `dmPlayer` | | SDK de Dailymotion cargado, su `playerId` y el reproductor activo. |
-| `yt`, `ytReady`, `pendingList`, `needSeek` | | Reproductor de YouTube, promesa de carga, lista pendiente de expandir, «saltar a punto aleatorio al empezar». |
+| `hls` | `Hls \| null` | Instancia de hls.js activa. *Variable privada de `players/native.js`.* |
+| `dmLib`, `dmLibPid`, `dmPlayer` | | SDK de Dailymotion cargado, su `playerId` y el reproductor activo. *Privadas de `players/dailymotion.js`.* |
+| `yt`, `ytReady`, `pendingList`, `needSeek` | | Reproductor de YouTube, promesa de carga, lista pendiente de expandir, «saltar a punto aleatorio al empezar». *Privadas de `players/youtube.js`.* |
+
+> `pool`, `bag`, `hist`, `pos`, `cur`, `errs` y `locals` son ahora propiedades de `state` (`state.cur`, …); el resto son variables privadas de su módulo.
 
 ### 4.4 El objeto `Item`
 
@@ -675,7 +724,7 @@ Todo se restaura al cargar (líneas 638-645). Para «resetear» la página, borr
 
 Ejemplo: Vimeo con iframe.
 
-1. **`classify()`**: añade un `if` por hostname que devuelva un item, p. ej.
+1. **`classify()`** (en `js/sources.js`): añade un `if` por hostname que devuelva un item, p. ej.
    ```js
    if(h==='vimeo.com'){
      const m=u.pathname.match(/^\/(\d+)/);
@@ -689,11 +738,11 @@ Ejemplo: Vimeo con iframe.
 ### 7.2 Añadir un tipo de reproductor completamente nuevo
 
 1. Define un `type` nuevo en `classify()` con sus campos.
-2. En `play()`: añade tu rama **antes** del `else` final (que asume YouTube) y asegúrate de ocultar los otros contenedores y de llamar a `stopYT()`/`stopDM()` según corresponda.
-3. Crea la función `stopX()` y llámala desde `play()` (igual que `stopDM()`), para que cambiar de vídeo limpie tu reproductor.
-4. Conecta los eventos: fin → `if(auto.checked) next()`; reproducción → `errs=0`; error → `tryServer(item)` y, si devuelve `false`, `skipOnError()`.
+2. Crea `js/players/miplayer.js` que exporte `{ play(item), stop() }` (copia `embed.js` como plantilla). `stop()` debe dejar el reproductor parado y su contenedor oculto.
+3. Regístralo en `BY_TYPE` y en `ALL` de `js/playback.js` (`BY_TYPE = { …, mitipo: miPlayer }`). `playback.js` ya apaga todos los demás antes de llamar a tu `play`.
+4. Conecta los eventos: fin → `if (auto.checked) hooks.next()`; reproducción → `state.errs = 0`; error → `hooks.fail(item, 'mensaje. Saltando…')` (intenta el plan B y, si no, salta).
 5. Si el formato puede ser vertical, rellena `item.vertical` y llama a `layout()`.
-6. Incluye siempre la comprobación `if(cur!==item) return;` tras cada `await`.
+6. Incluye siempre la comprobación `if (state.cur !== item) return;` tras cada `await`.
 7. Si el tipo debe poder reproducirse por plan B, asegúrate de que `pageOf(item)` devuelva un enlace web (usa `page`).
 
 ### 7.3 Añadir un endpoint al servidor
@@ -869,36 +918,14 @@ En un entorno local, con un servidor de origen propio y vídeos generados con ff
 
 ## 11. Hoja de ruta sugerida
 
-### 11.1 Modularizar la página (ya planeado)
+### 11.1 Modularizar la página (hecho)
 
-Propuesta de división en módulos ES (`<script type="module">`), sin cambiar comportamiento:
+La página ya está dividida en módulos ES (estructura y convenciones en §4.1). Verificación realizada: se ejecutaron 9 escenarios (enlaces directos y errores, Rumble con y sin servidor, prefijo `srv:`, fallos del servidor, plan B manual, embeds/Twitch/Dailymotion/YouTube sin red, ajustes guardados) contra el `index.html` original y contra la versión modular en jsdom, con `Math.random` y temporizadores deterministas, y se comparó el DOM tras cada paso, el registro y las peticiones `fetch`: resultados idénticos. **No** se pudieron ejercitar con SDK real los flujos de YouTube (listas) y Dailymotion (SDK), porque dependen de scripts externos; se portaron línea a línea.
 
-```
-/js
-  main.js              // arranque, listeners de UI, atajos
-  state.js             // pool, bag, hist, cur, errs…
-  sources.js           // classify(), build(), fetchList(), Odysee
-  navigation.js        // pickNext, next, prev, skipOnError
-  server-client.js     // srvBase, resolve, download, ping, tryServer, playViaServer
-  players/
-    native.js          // <video> + hls.js (attach)
-    youtube.js
-    dailymotion.js
-    embed.js
-  ui.js                // say, log, layout, utilidades DOM
-```
-
-Interfaz común recomendada para cada reproductor:
-```js
-export const player = {
-  canPlay(item) { /* ¿es mío? */ },
-  play(item, ctx) { /* arrancar; ctx = {onEnd, onError, onStart, setVertical} */ },
-  stop() { /* limpiar */ }
-};
-```
-Con eso, `play()` se reduce a: parar el reproductor anterior → buscar el primero con `canPlay(item)` → `play(item, ctx)`. Y `tryServer` pasa a ser el *manejador de `onError`* por defecto, en vez de estar disperso en tres sitios.
-
-En el servidor: separar en `config.py`, `auth.py` (clave/CORS), `resolver.py` (`elegir_fuente`, caché), `streaming.py` (`stream_proxy`, `stream_mux`) y `app.py` (rutas).
+Posibles pasos siguientes:
+- Sustituir `hooks` por eventos (`EventTarget`) o por un `ctx` pasado a cada `play(item, ctx)` con `onEnd/onError/onStart/setVertical`.
+- Pruebas unitarias de `classify()` (es una función pura, ya exportada).
+- Fase 2 (pendiente): dividir `server.py` en `config.py`, `auth.py` (clave/CORS), `resolver.py` (`elegir_fuente`, caché), `streaming.py` (`stream_proxy`, `stream_mux`) y `app.py` (rutas).
 
 ### 11.2 mpv de verdad
 Una aplicación de escritorio que reutilice esta misma página y el mismo servidor:
